@@ -1,0 +1,69 @@
+name: Build Legado APK
+
+on:
+  push:
+    paths:
+      - .github/workflows/build-legado.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out workflow repository
+        uses: actions/checkout@v4
+
+      - name: Check out official Legado release
+        uses: actions/checkout@v4
+        with:
+          repository: LegadoTeam/legado
+          ref: 3.26101819
+          path: legado
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: legado/**/*.gradle*
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Build release APK
+        working-directory: legado
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Sign and verify APK
+        working-directory: legado
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="$(find app/build/outputs/apk -type f -name '*.apk' -print -quit)"
+          test -n "$apk"
+          password="$(openssl rand -hex 24)"
+          keytool -genkeypair -v -keystore build-temp.jks -storepass "$password" \
+            -keypass "$password" -alias legado-build -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=Legado GitHub Actions"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks build-temp.jks --ks-pass "pass:$password" --key-pass "pass:$password" \
+            --out legado-release.apk "$apk"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose legado-release.apk
+          rm -f build-temp.jks
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: legado-release-apk
+          path: legado/legado-release.apk
+          if-no-files-found: error
+          retention-days: 14
